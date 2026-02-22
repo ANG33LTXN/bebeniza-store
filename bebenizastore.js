@@ -1,0 +1,192 @@
+require('dotenv').config();
+
+const express = require('express');
+const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
+const nodemailer = require('nodemailer');
+
+const app = express();
+
+/* =====================================================
+   WEBHOOK (ANTES de express.json())
+===================================================== */
+
+app.post('/webhook', express.raw({ type: 'application/json' }), async (req, res) => {
+
+    const sig = req.headers['stripe-signature'];
+    let event;
+
+    try {
+        event = stripe.webhooks.constructEvent(
+            req.body,
+            sig,
+            process.env.STRIPE_WEBHOOK_SECRET
+        );
+    } catch (err) {
+        console.log('❌ Error webhook:', err.message);
+        return res.status(400).send(`Webhook Error: ${err.message}`);
+    }
+
+    if (event.type === 'checkout.session.completed') {
+
+        const session = event.data.object;
+        const orderNumber = "BZ-" + Date.now();
+        const telefono = session.customer_details.phone || "No proporcionado";
+
+        console.log('🔥 NUEVA COMPRA 🔥');
+
+        // 🔥 Obtener productos comprados
+        const lineItems = await stripe.checkout.sessions.listLineItems(
+            session.id,
+            { expand: ['data.price.product'] }
+        );
+
+        let productsHtml = "";
+
+        lineItems.data.forEach(item => {
+            const product = item.price.product;
+
+            productsHtml += `
+            <div style="margin-bottom:20px;padding:15px;border:1px solid #eee;border-radius:10px;">
+                <img src="${product.images[0]}" width="80" style="display:block;margin-bottom:10px;" />
+                <strong>${product.name}</strong>
+                <p>Cantidad: ${item.quantity}</p>
+                <p>Precio unitario: $${item.price.unit_amount / 100}</p>
+            </div>
+            `;
+        });
+
+        const transporter = nodemailer.createTransport({
+            service: 'gmail',
+            auth: {
+                user: process.env.EMAIL_USER,
+                pass: process.env.EMAIL_PASS,
+            },
+        });
+
+        /* =====================================================
+           EMAIL PARA TI
+        ===================================================== */
+
+        await transporter.sendMail({
+            from: process.env.EMAIL_USER,
+            to: process.env.EMAIL_USER,
+            subject: `🛒 Nueva orden ${orderNumber}`,
+            html: `
+            <h2>🔥 Nueva Compra Recibida</h2>
+
+            <p><strong>Orden:</strong> ${orderNumber}</p>
+            <p><strong>Fecha:</strong> ${new Date().toLocaleString()}</p>
+            <p><strong>Payment ID:</strong> ${session.payment_intent}</p>
+
+            <p><strong>Email cliente:</strong> ${session.customer_details.email}</p>
+            <p><strong>Teléfono:</strong> ${telefono}</p>
+
+            <p><strong>Total:</strong> $${session.amount_total / 100}</p>
+
+            <h3>Productos:</h3>
+            ${productsHtml}
+
+            <h3>Dirección:</h3>
+            <p>
+            ${session.customer_details.address?.line1 || ''}<br>
+            ${session.customer_details.address?.city || ''}<br>
+            ${session.customer_details.address?.country || ''}
+            </p>
+            `
+        });
+
+        /* =====================================================
+           EMAIL PARA EL CLIENTE
+        ===================================================== */
+
+        await transporter.sendMail({
+            from: process.env.EMAIL_USER,
+            to: session.customer_details.email,
+            subject: `Gracias por tu compra ${orderNumber} 🛍️`,
+            html: `
+            <h2>Gracias por comprar en Bebeniza Store 🎉</h2>
+
+            <p>Tu orden <strong>${orderNumber}</strong> fue recibida correctamente.</p>
+            <p>Total pagado: <strong>$${session.amount_total / 100}</strong></p>
+
+            <p>Teléfono registrado: <strong>${telefono}</strong></p>
+
+            <h3>Productos comprados:</h3>
+            ${productsHtml}
+
+            <p>Estamos preparando tu pedido 🚀</p>
+            `
+        });
+
+        console.log('📩 Emails enviados correctamente');
+    }
+
+    res.json({ received: true });
+});
+
+/* =====================================================
+   MIDDLEWARE NORMAL
+===================================================== */
+
+app.use(express.json());
+app.use(express.static(__dirname));
+
+/* =====================================================
+   CHECKOUT SESSION
+===================================================== */
+
+app.post('/create-checkout-session', async (req, res) => {
+
+    try {
+
+        const { cart } = req.body;
+
+        if (!cart || cart.length === 0) {
+            return res.status(400).json({ error: "Carrito vacío" });
+        }
+
+        const line_items = cart.map(item => ({
+            price_data: {
+                currency: 'usd',
+                product_data: {
+                    name: item.name,
+                    images: [item.image]
+                },
+                unit_amount: item.price * 100,
+            },
+            quantity: item.quantity
+        }));
+
+        const session = await stripe.checkout.sessions.create({
+            payment_method_types: ['card'],
+            line_items,
+            mode: 'payment',
+
+            billing_address_collection: 'required',
+
+            // 🔥 NUEVO: teléfono obligatorio
+            phone_number_collection: {
+                enabled: true,
+            },
+
+            success_url: `${process.env.BASE_URL}/success.html`,
+            cancel_url: `${process.env.BASE_URL}/cancel.html`,
+        });
+
+        res.json({ url: session.url });
+
+    } catch (error) {
+        console.error("Stripe error:", error.message);
+        res.status(500).json({ error: "Error creando sesión" });
+    }
+});
+
+/* =====================================================
+   SERVER
+===================================================== */
+
+const PORT = process.env.PORT || 3000;
+
+app.listen(PORT, () => {
+    console.log(`🔥 Servidor en http://localhost:${PORT}`);
+});
