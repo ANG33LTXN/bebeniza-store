@@ -1,10 +1,27 @@
-require('dotenv').config();
-
 const express = require('express');
 const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
 const nodemailer = require('nodemailer');
 
 const app = express();
+
+/* =====================================================
+   VALIDACIÓN DE VARIABLES IMPORTANTES
+===================================================== */
+
+if (!process.env.STRIPE_SECRET_KEY) {
+    console.error("❌ Falta STRIPE_SECRET_KEY en Render");
+    process.exit(1);
+}
+
+if (!process.env.STRIPE_WEBHOOK_SECRET) {
+    console.error("❌ Falta STRIPE_WEBHOOK_SECRET en Render");
+    process.exit(1);
+}
+
+if (!process.env.EMAIL_USER || !process.env.EMAIL_PASS) {
+    console.error("❌ Faltan credenciales de email");
+    process.exit(1);
+}
 
 /* =====================================================
    WEBHOOK (ANTES de express.json())
@@ -30,95 +47,97 @@ app.post('/webhook', express.raw({ type: 'application/json' }), async (req, res)
 
         const session = event.data.object;
         const orderNumber = "BZ-" + Date.now();
-        const telefono = session.customer_details.phone || "No proporcionado";
+        const telefono = session.customer_details?.phone || "No proporcionado";
 
         console.log('🔥 NUEVA COMPRA 🔥');
 
-        // 🔥 Obtener productos comprados
-        const lineItems = await stripe.checkout.sessions.listLineItems(
-            session.id,
-            { expand: ['data.price.product'] }
-        );
+        try {
 
-        let productsHtml = "";
+            const lineItems = await stripe.checkout.sessions.listLineItems(
+                session.id,
+                { expand: ['data.price.product'] }
+            );
 
-        lineItems.data.forEach(item => {
-            const product = item.price.product;
+            let productsHtml = "";
 
-            productsHtml += `
-            <div style="margin-bottom:20px;padding:15px;border:1px solid #eee;border-radius:10px;">
-                <img src="${product.images[0]}" width="80" style="display:block;margin-bottom:10px;" />
-                <strong>${product.name}</strong>
-                <p>Cantidad: ${item.quantity}</p>
-                <p>Precio unitario: $${item.price.unit_amount / 100}</p>
-            </div>
-            `;
-        });
+            lineItems.data.forEach(item => {
+                const product = item.price.product;
+                const image = product.images?.[0] || '';
 
-        const transporter = nodemailer.createTransport({
-            service: 'gmail',
-            auth: {
-                user: process.env.EMAIL_USER,
-                pass: process.env.EMAIL_PASS,
-            },
-        });
+                productsHtml += `
+                <div style="margin-bottom:20px;padding:15px;border:1px solid #eee;border-radius:10px;">
+                    ${image ? `<img src="${image}" width="80" style="display:block;margin-bottom:10px;" />` : ''}
+                    <strong>${product.name}</strong>
+                    <p>Cantidad: ${item.quantity}</p>
+                    <p>Precio unitario: $${item.price.unit_amount / 100}</p>
+                </div>
+                `;
+            });
 
-        /* =====================================================
-           EMAIL PARA TI
-        ===================================================== */
+            const transporter = nodemailer.createTransport({
+                service: 'gmail',
+                auth: {
+                    user: process.env.EMAIL_USER,
+                    pass: process.env.EMAIL_PASS,
+                },
+            });
 
-        await transporter.sendMail({
-            from: process.env.EMAIL_USER,
-            to: process.env.EMAIL_USER,
-            subject: `🛒 Nueva orden ${orderNumber}`,
-            html: `
-            <h2>🔥 Nueva Compra Recibida</h2>
+            /* ================= EMAIL PARA TI ================= */
 
-            <p><strong>Orden:</strong> ${orderNumber}</p>
-            <p><strong>Fecha:</strong> ${new Date().toLocaleString()}</p>
-            <p><strong>Payment ID:</strong> ${session.payment_intent}</p>
+            await transporter.sendMail({
+                from: process.env.EMAIL_USER,
+                to: process.env.EMAIL_USER,
+                subject: `🛒 Nueva orden ${orderNumber}`,
+                html: `
+                <h2>🔥 Nueva Compra Recibida</h2>
 
-            <p><strong>Email cliente:</strong> ${session.customer_details.email}</p>
-            <p><strong>Teléfono:</strong> ${telefono}</p>
+                <p><strong>Orden:</strong> ${orderNumber}</p>
+                <p><strong>Fecha:</strong> ${new Date().toLocaleString()}</p>
+                <p><strong>Payment ID:</strong> ${session.payment_intent}</p>
 
-            <p><strong>Total:</strong> $${session.amount_total / 100}</p>
+                <p><strong>Email cliente:</strong> ${session.customer_details.email}</p>
+                <p><strong>Teléfono:</strong> ${telefono}</p>
 
-            <h3>Productos:</h3>
-            ${productsHtml}
+                <p><strong>Total:</strong> $${session.amount_total / 100}</p>
 
-            <h3>Dirección:</h3>
-            <p>
-            ${session.customer_details.address?.line1 || ''}<br>
-            ${session.customer_details.address?.city || ''}<br>
-            ${session.customer_details.address?.country || ''}
-            </p>
-            `
-        });
+                <h3>Productos:</h3>
+                ${productsHtml}
 
-        /* =====================================================
-           EMAIL PARA EL CLIENTE
-        ===================================================== */
+                <h3>Dirección:</h3>
+                <p>
+                ${session.customer_details.address?.line1 || ''}<br>
+                ${session.customer_details.address?.city || ''}<br>
+                ${session.customer_details.address?.country || ''}
+                </p>
+                `
+            });
 
-        await transporter.sendMail({
-            from: process.env.EMAIL_USER,
-            to: session.customer_details.email,
-            subject: `Gracias por tu compra ${orderNumber} 🛍️`,
-            html: `
-            <h2>Gracias por comprar en Bebeniza Store 🎉</h2>
+            /* ================= EMAIL PARA CLIENTE ================= */
 
-            <p>Tu orden <strong>${orderNumber}</strong> fue recibida correctamente.</p>
-            <p>Total pagado: <strong>$${session.amount_total / 100}</strong></p>
+            await transporter.sendMail({
+                from: process.env.EMAIL_USER,
+                to: session.customer_details.email,
+                subject: `Gracias por tu compra ${orderNumber} 🛍️`,
+                html: `
+                <h2>Gracias por comprar en Bebeniza Store 🎉</h2>
 
-            <p>Teléfono registrado: <strong>${telefono}</strong></p>
+                <p>Tu orden <strong>${orderNumber}</strong> fue recibida correctamente.</p>
+                <p>Total pagado: <strong>$${session.amount_total / 100}</strong></p>
 
-            <h3>Productos comprados:</h3>
-            ${productsHtml}
+                <p>Teléfono registrado: <strong>${telefono}</strong></p>
 
-            <p>Estamos preparando tu pedido 🚀</p>
-            `
-        });
+                <h3>Productos comprados:</h3>
+                ${productsHtml}
 
-        console.log('📩 Emails enviados correctamente');
+                <p>Estamos preparando tu pedido 🚀</p>
+                `
+            });
+
+            console.log('📩 Emails enviados correctamente');
+
+        } catch (emailError) {
+            console.error("❌ Error enviando emails:", emailError);
+        }
     }
 
     res.json({ received: true });
@@ -161,14 +180,8 @@ app.post('/create-checkout-session', async (req, res) => {
             payment_method_types: ['card'],
             line_items,
             mode: 'payment',
-
             billing_address_collection: 'required',
-
-            // 🔥 NUEVO: teléfono obligatorio
-            phone_number_collection: {
-                enabled: true,
-            },
-
+            phone_number_collection: { enabled: true },
             success_url: `${process.env.BASE_URL}/success.html`,
             cancel_url: `${process.env.BASE_URL}/cancel.html`,
         });
@@ -176,7 +189,7 @@ app.post('/create-checkout-session', async (req, res) => {
         res.json({ url: session.url });
 
     } catch (error) {
-        console.error("Stripe error:", error.message);
+        console.error("Stripe error:", error);
         res.status(500).json({ error: "Error creando sesión" });
     }
 });
@@ -188,5 +201,5 @@ app.post('/create-checkout-session', async (req, res) => {
 const PORT = process.env.PORT || 3000;
 
 app.listen(PORT, () => {
-    console.log(`🔥 Servidor en http://localhost:${PORT}`);
+    console.log(`🔥 Servidor corriendo en puerto ${PORT}`);
 });
