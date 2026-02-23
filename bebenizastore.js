@@ -38,6 +38,7 @@ app.post('/webhook', express.raw({ type: 'application/json' }), async (req, res)
             sig,
             process.env.STRIPE_WEBHOOK_SECRET
         );
+        console.log("✅ Webhook verificado correctamente");
     } catch (err) {
         console.log('❌ Error webhook:', err.message);
         return res.status(400).send(`Webhook Error: ${err.message}`);
@@ -48,8 +49,14 @@ app.post('/webhook', express.raw({ type: 'application/json' }), async (req, res)
         const session = event.data.object;
         const orderNumber = "BZ-" + Date.now();
         const telefono = session.customer_details?.phone || "No proporcionado";
+        const customerEmail = session.customer_details?.email;
 
-        console.log('🔥 NUEVA COMPRA 🔥');
+        console.log('🔥 NUEVA COMPRA DETECTADA');
+        console.log("📧 Email cliente:", customerEmail);
+
+        if (!customerEmail) {
+            console.log("⚠️ No hay email en la sesión, no se enviará correo al cliente.");
+        }
 
         try {
 
@@ -85,55 +92,44 @@ app.post('/webhook', express.raw({ type: 'application/json' }), async (req, res)
             /* ================= EMAIL PARA TI ================= */
 
             await transporter.sendMail({
-                from: process.env.EMAIL_USER,
+                from: `"Bebeniza Store" <${process.env.EMAIL_USER}>`,
                 to: process.env.EMAIL_USER,
                 subject: `🛒 Nueva orden ${orderNumber}`,
                 html: `
                 <h2>🔥 Nueva Compra Recibida</h2>
-
                 <p><strong>Orden:</strong> ${orderNumber}</p>
                 <p><strong>Fecha:</strong> ${new Date().toLocaleString()}</p>
                 <p><strong>Payment ID:</strong> ${session.payment_intent}</p>
-
-                <p><strong>Email cliente:</strong> ${session.customer_details.email}</p>
+                <p><strong>Email cliente:</strong> ${customerEmail}</p>
                 <p><strong>Teléfono:</strong> ${telefono}</p>
-
                 <p><strong>Total:</strong> $${session.amount_total / 100}</p>
-
                 <h3>Productos:</h3>
                 ${productsHtml}
-
-                <h3>Dirección:</h3>
-                <p>
-                ${session.customer_details.address?.line1 || ''}<br>
-                ${session.customer_details.address?.city || ''}<br>
-                ${session.customer_details.address?.country || ''}
-                </p>
                 `
             });
+
+            console.log("📩 Email enviado al administrador");
 
             /* ================= EMAIL PARA CLIENTE ================= */
 
-            await transporter.sendMail({
-                from: process.env.EMAIL_USER,
-                to: session.customer_details.email,
-                subject: `Gracias por tu compra ${orderNumber} 🛍️`,
-                html: `
-                <h2>Gracias por comprar en Bebeniza Store 🎉</h2>
+            if (customerEmail) {
+                await transporter.sendMail({
+                    from: `"Bebeniza Store" <${process.env.EMAIL_USER}>`,
+                    to: customerEmail,
+                    subject: `Gracias por tu compra ${orderNumber} 🛍️`,
+                    html: `
+                    <h2>Gracias por comprar en Bebeniza Store 🎉</h2>
+                    <p>Tu orden <strong>${orderNumber}</strong> fue recibida correctamente.</p>
+                    <p>Total pagado: <strong>$${session.amount_total / 100}</strong></p>
+                    <p>Teléfono registrado: <strong>${telefono}</strong></p>
+                    <h3>Productos comprados:</h3>
+                    ${productsHtml}
+                    <p>Estamos preparando tu pedido 🚀</p>
+                    `
+                });
 
-                <p>Tu orden <strong>${orderNumber}</strong> fue recibida correctamente.</p>
-                <p>Total pagado: <strong>$${session.amount_total / 100}</strong></p>
-
-                <p>Teléfono registrado: <strong>${telefono}</strong></p>
-
-                <h3>Productos comprados:</h3>
-                ${productsHtml}
-
-                <p>Estamos preparando tu pedido 🚀</p>
-                `
-            });
-
-            console.log('📩 Emails enviados correctamente');
+                console.log("📩 Email enviado al cliente");
+            }
 
         } catch (emailError) {
             console.error("❌ Error enviando emails:", emailError);
@@ -186,10 +182,12 @@ app.post('/create-checkout-session', async (req, res) => {
             cancel_url: `${process.env.BASE_URL}/cancel.html`,
         });
 
+        console.log("🛍️ Sesión creada:", session.id);
+
         res.json({ url: session.url });
 
     } catch (error) {
-        console.error("Stripe error:", error);
+        console.error("❌ Stripe error:", error);
         res.status(500).json({ error: "Error creando sesión" });
     }
 });
